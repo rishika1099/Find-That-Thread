@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find That Thread</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1c1c1a; --muted: #6b6b66; --line: #e3e2dd;
+  --accent: #2f5bd3; --accent-soft: #e8eefc; --warn: #9a5b00; --warn-soft: #fdf3e1;
+  --slack: #7a3e9d; --gmail: #c2412d; --imessage: #2c8a4b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9b9a94; --line: #34332f;
+    --accent: #8aa8ff; --accent-soft: #232c45; --warn: #f0b35a; --warn-soft: #3a2e1a;
+    --slack: #c493e0; --gmail: #f08a76; --imessage: #6fd394;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 0 0 24px; }
+form { display: flex; gap: 8px; flex-wrap: wrap; }
+input[type=text] { flex: 1 1 320px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; }
+select, button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 24px; }
+.chip { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.chip:hover { color: var(--ink); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 16px; }
+.status { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+.headline { font-size: 17px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.abstain .headline { color: var(--warn); }
+.clarify-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.cite { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.cite:first-of-type { border-top: 0; }
+.num { width: 22px; height: 22px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 12px; display: grid; place-items: center; }
+.meta { font-size: 13px; color: var(--muted); }
+.badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; margin-right: 6px; color: var(--panel); }
+.badge.slack { background: var(--slack); } .badge.gmail { background: var(--gmail); } .badge.imessage { background: var(--imessage); }
+.notes { font-size: 13px; color: var(--muted); margin: 8px 0 0; padding-left: 18px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 10px; }
+svg { width: 100%; height: auto; display: block; }
+.tip { font-size: 13px; min-height: 40px; color: var(--muted); margin-top: 8px; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Find That Thread</h1>
+  <p class="sub">Ask where a conversation happened. Answers cite the exact messages, across Slack, Gmail and iMessage.</p>
+  <form id="f">
+    <input id="q" type="text" placeholder="where did alex and i decide on the Q4 number?" autocomplete="off" required>
+    <select id="asker" aria-label="Asking as"></select>
+    <button class="primary" type="submit">Ask</button>
+  </form>
+  <div class="chips" id="chips"></div>
+
+  <section id="answer" class="card hidden">
+    <div class="status" id="status"></div>
+    <div class="headline" id="headline"></div>
+    <div class="clarify-row" id="clarify"></div>
+    <ul class="notes" id="notes"></ul>
+  </section>
+
+  <section id="cites" class="card hidden">
+    <h2>Citations</h2>
+    <div id="citelist"></div>
+  </section>
+
+  <section id="timeline" class="card hidden">
+    <h2>Evidence across apps</h2>
+    <svg id="svg" viewBox="0 0 880 210" role="img" aria-label="Evidence timeline by app"></svg>
+    <div class="tip" id="tip">Hover a point to read the message. Filled points are cited.</div>
+  </section>
+</main>
+<script>
+const EXAMPLES = [
+  "where did alex and i decide on the Q4 number?",
+  "what deadline did alex give me?",
+  "when did marcus and i move the offsite to?",
+  "what's the final launch date?",
+  "what did dana tell me about badges last month?",
+  "did priya and marcus talk about the reorg?",
+];
+const LANES = ["slack", "gmail", "imessage"];
+const LABEL = { slack: "Slack", gmail: "Gmail", imessage: "iMessage" };
+const SVGNS = "http://www.w3.org/2000/svg";
+const $ = (id) => document.getElementById(id);
+let choices = {};
+
+function h(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function s(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const fmt = (iso) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+async function loadPeople() {
+  const people = await (await fetch("/api/people")).json();
+  for (const p of people) $("asker").append(h("option", { value: p.id }, `as ${p.name}`));
+}
+
+function renderAnswer(r) {
+  $("answer").className = "card " + r.status;
+  $("status").textContent = { answered: "Answer", clarify: "Need one detail", abstain: "No answer found" }[r.status] + (r.ms ? ` · ${r.ms} ms` : "");
+  $("headline").textContent = r.text;
+  $("clarify").replaceChildren();
+  if (r.clarify) {
+    for (const c of r.clarify.candidates) {
+      const b = h("button", { type: "button" }, `${c.name} (${c.org})`);
+      b.onclick = () => { choices[r.clarify.surface] = c.id; ask(); };
+      $("clarify").append(b);
+    }
+  }
+  $("notes").replaceChildren(...(r.notes || []).map((n) => h("li", {}, n)));
+}
+
+function renderCites(r) {
+  const box = $("citelist");
+  box.replaceChildren();
+  $("cites").classList.toggle("hidden", !r.citations.length);
+  r.citations.forEach((m, i) => {
+    const row = h("div", { class: "cite" });
+    row.append(h("div", { class: "num" }, String(i + 1)));
+    const body = h("div");
+    const meta = h("div", { class: "meta" });
+    meta.append(h("span", { class: "badge " + m.source }, LABEL[m.source]), document.createTextNode(`${m.container} · ${m.author} · ${fmt(m.ts)}`));
+    body.append(meta, h("div", {}, m.text));
+    row.append(body);
+    box.append(row);
+  });
+}
+
+function renderTimeline(r) {
+  const svg = $("svg");
+  svg.replaceChildren();
+  const ev = r.evidence || [];
+  $("timeline").classList.toggle("hidden", !ev.length);
+  if (!ev.length) return;
+  const W = 880, left = 90, right = 20, laneH = 56, top = 20;
+  const times = ev.map((m) => +new Date(m.ts));
+  const t0 = Math.min(...times), t1 = Math.max(...times), span = Math.max(t1 - t0, 3600e3);
+  const x = (iso) => left + ((+new Date(iso) - t0) / span) * (W - left - right);
+  const y = (src) => top + LANES.indexOf(src) * laneH + laneH / 2;
+  for (const lane of LANES) {
+    svg.append(s("line", { x1: left, x2: W - right, y1: y(lane), y2: y(lane), stroke: token("--line"), "stroke-width": 1 }));
+    svg.append(s("text", { x: 8, y: y(lane) + 4, fill: token("--muted"), "font-size": 13 }, LABEL[lane]));
+  }
+  const sorted = ev.slice().sort((a, b) => new Date(a.ts) - new Date(b.ts));
+  const byThread = {};
+  for (const m of sorted) (byThread[m.thread] ||= []).push(m);
+  for (const msgs of Object.values(byThread)) {
+    for (let i = 1; i < msgs.length; i++) {
+      svg.append(s("line", { x1: x(msgs[i - 1].ts), y1: y(msgs[i - 1].source), x2: x(msgs[i].ts), y2: y(msgs[i].source),
+        stroke: token("--" + msgs[i].source), "stroke-width": 2, opacity: 0.5 }));
+    }
+  }
+  const cited = sorted.filter((m) => m.cited);
+  for (let i = 1; i < cited.length; i++) {
+    if (cited[i].source !== cited[i - 1].source) {
+      svg.append(s("line", { x1: x(cited[i - 1].ts), y1: y(cited[i - 1].source), x2: x(cited[i].ts), y2: y(cited[i].source),
+        stroke: token("--accent"), "stroke-width": 1.5, "stroke-dasharray": "4 4" }));
+    }
+  }
+  for (const m of ev) {
+    const color = token("--" + m.source);
+    const c = s("circle", { cx: x(m.ts), cy: y(m.source), r: m.cited ? 7 : 5, fill: m.cited ? color : token("--panel"),
+      stroke: color, "stroke-width": 2, tabindex: 0 });
+    const show = () => { $("tip").textContent = `${LABEL[m.source]} ${m.container} · ${m.author} · ${fmt(m.ts)} (${m.via}): ${m.text}`; };
+    c.addEventListener("mouseenter", show);
+    c.addEventListener("focus", show);
+    svg.append(c);
+  }
+  svg.append(s("text", { x: left, y: 200, fill: token("--muted"), "font-size": 12 }, fmt(new Date(t0).toISOString())));
+  svg.append(s("text", { x: W - right, y: 200, fill: token("--muted"), "font-size": 12, "text-anchor": "end" }, fmt(new Date(t1).toISOString())));
+}
+
+async function ask() {
+  const body = { question: $("q").value, asker: $("asker").value, choices };
+  const r = await (await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+  renderAnswer(r);
+  renderCites(r);
+  renderTimeline(r);
+}
+
+$("f").addEventListener("submit", (e) => { e.preventDefault(); choices = {}; ask(); });
+$("asker").addEventListener("change", () => { if ($("q").value) { choices = {}; ask(); } });
+for (const q of EXAMPLES) {
+  const c = h("button", { class: "chip", type: "button" }, q);
+  c.onclick = () => { $("q").value = q; choices = {}; ask(); };
+  $("chips").append(c);
+}
+loadPeople();
+</script>
+</body>
+</html>
